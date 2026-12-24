@@ -413,6 +413,9 @@
       margin-bottom: 20px;
     }
 
+    #cardModal:not(.before-sleigh) #btnContinueSleigh,
+    #cardModal.before-sleigh :is(#btnHeartBurstFromCard, #btnEditCard) { display: none; }
+
     .card-actions {
       display: flex;
       justify-content: center;
@@ -1236,6 +1239,7 @@
       .sleigh-unit { margin-top: -20px; }
       .control-dock, .sleigh-skip-btn { bottom: 5px; }
     }
+    .dock-btn:disabled, .theme-dot:disabled { opacity: .48; cursor: default; }
   </style>
 </head>
 <body class="intro-locked">
@@ -1404,6 +1408,7 @@
         <p class="card-message" id="cardMessageText"></p>
         <p class="card-from" id="cardFromText"></p>
         <div class="card-actions">
+          <button class="card-btn" id="btnContinueSleigh">Đóng thư để xem tuần lộc 🦌</button>
           <button class="card-btn" id="btnHeartBurstFromCard">Thả tim tặng em 💗</button>
           <button class="card-btn secondary" id="btnEditCard">✏️ Sửa lời chúc</button>
         </div>
@@ -2501,14 +2506,64 @@
       let elapsed = 0;
 
       // Tree bloom reveal state (0 = hidden inside gift, 1.15 = fully bloomed)
-      let introState = "waiting"; // "waiting" | "revealing" | "done"
+      let introState = "waiting"; // waiting → revealing → green → letter → done
       let revealElapsed = 0;
       let treeReveal = 0;
       let starIgnited = false;
       let revealFirework1 = false;
       let revealFirework2 = false;
-      let revealCardHinted = false;
-      let autoSleighLaunched = false;
+      const colorSequence = ["classic", "rose", "aurora"];
+      const halfTurnSeconds = 4.5;
+      let colorIndex = 0;
+      let turnAngle = 0;
+      let greenDelay = 0;
+      let effectDelay = 0;
+      let nextIsHeart = true;
+
+      function updateCelebration(dt) {
+        if (!cam.autoRotate || isDragging || document.hidden || sleighActive ||
+            !extras.hidden || cardModal.classList.contains("open") ||
+            photoModal.classList.contains("open")) return;
+        effectDelay -= dt;
+        if (effectDelay > 0) return;
+        if (nextIsHeart) {
+          const side = Math.random() < .5 ? -1 : 1;
+          spawnHeartBurstScreen(cx + side * Math.min(width * .24, height * .21),
+            height * rand(.43, .68), 14);
+        } else {
+          launchFirework(true, Math.min(135, width / 3));
+        }
+        nextIsHeart = !nextIsHeart;
+        effectDelay = introState === "done" ? rand(5, 8) : rand(3, 4);
+      }
+
+      function setShowControlsLocked(locked) {
+        document.querySelectorAll("#btnCard, #btnSleigh, .theme-dot").forEach(el => {
+          el.disabled = locked;
+        });
+      }
+
+      function advanceColorShow(dt) {
+        if (isDragging || document.hidden || cardModal.classList.contains("open") ||
+            !extras.hidden) return;
+        if (!cam.autoRotate) return;
+        // Keep automatic rotation separate from the user's drag offset.
+        const step = Math.min(Math.PI - turnAngle, dt * Math.PI / halfTurnSeconds);
+        cam.yaw += step;
+        cam.targetYaw += step;
+        turnAngle += step;
+        if (turnAngle < Math.PI - 1e-9) return;
+        turnAngle = 0;
+        colorIndex++;
+        if (colorIndex < colorSequence.length) {
+          applyTheme(colorSequence[colorIndex], false);
+        } else {
+          applyTheme("classic", false);
+          introState = "green";
+          treeReveal = 1.2;
+          greenDelay = 1.2;
+        }
+      }
 
       // Sleigh parade animation state
       let sleighActive = false;
@@ -2543,20 +2598,16 @@
             revealFirework2 = true;
             launchFirework(true, 145);
           }
-          if (!revealCardHinted && revealElapsed >= 3.2) {
-            revealCardHinted = true;
-            document.getElementById("btnCard").classList.add("nudge");
-            if (!cardModal.classList.contains("open")) showToast("Có một lá thư dành cho em 💌");
-          }
-          if (!autoSleighLaunched && revealElapsed >= 7.6 && !cardModal.classList.contains("open") && extras.hidden && !document.body.classList.contains("zen-mode")) {
-            autoSleighLaunched = true;
-            startSleighParade();
-          }
-          if (revealElapsed >= 7.8) {
-            introState = "done";
-            treeReveal = 1.2;
+          if (revealElapsed >= 2.5) advanceColorShow(dt);
+        } else if (introState === "green" && !document.hidden && !isDragging &&
+                   extras.hidden && !cardModal.classList.contains("open")) {
+          greenDelay -= dt;
+          if (greenDelay <= 0) {
+            introState = "letter";
+            openCard();
           }
         }
+        if (introState === "revealing" || introState === "done") updateCelebration(dt);
 
         // Update Santa Sleigh + Photo Parade moving gracefully LEFT -> RIGHT
         if (sleighActive && !sleighPaused && !document.getElementById("photoModal").classList.contains("open")) {
@@ -2590,7 +2641,7 @@
         }
 
         // Smooth camera damping & gentle auto-orbit
-        if (cam.autoRotate && !isDragging && introState !== "waiting") {
+        if (cam.autoRotate && !isDragging && (introState === "green" || introState === "letter" || introState === "done")) {
           cam.targetYaw += dt * 0.16;
         }
         const damp = 1 - Math.exp(-dt * (introState === "revealing" ? 3.2 : 6.5));
@@ -3170,7 +3221,7 @@
       window.addEventListener("keydown", (e) => {
         if (document.getElementById("cardModal").classList.contains("open") || document.getElementById("photoModal").classList.contains("open")) {
           if (e.key === "Escape") {
-            closeCard();
+            dismissCard();
             closePhotoModal();
           }
           return;
@@ -3187,12 +3238,17 @@
       });
 
       // ================================================================
-      // 9) HỘP NHẠC GIÁNG SINH (WEB AUDIO API — KHÔNG CẦN FILE MP3)
+      // 9) Nhạc nền MP3 và chuông hiệu ứng
       // ================================================================
       let audioCtx = null;
-      let musicPlaying = false;
-      let musicTimer = null;
-      let noteIdx = 0;
+      const soundtrack = new Audio();
+      soundtrack.preload = "metadata";
+      soundtrack.loop = true;
+      soundtrack.src = "mp3/noel-loop.mp3";
+      const musicButton = document.getElementById("btnMusic");
+      const musicIcon = document.getElementById("musicIcon");
+      let fadeFrame;
+      let mutedByUser = false;
 
       const NOTE_FREQ = {
         C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.0, A4: 440.0, B4: 493.88,
@@ -3200,70 +3256,12 @@
         C6: 1046.5, R: 0
       };
 
-      // Melody: We Wish You a Merry Christmas (music box style)
-      const MELODY = [
-        ["D4", 1], ["G4", 1], ["G4", 0.5], ["A4", 0.5], ["G4", 0.5], ["F4", 0.5],
-        ["E4", 1], ["E4", 1], ["E4", 1],
-        ["A4", 1], ["A4", 0.5], ["B4", 0.5], ["A4", 0.5], ["G4", 0.5],
-        ["F4", 1], ["D4", 1], ["D4", 1],
-        ["B4", 1], ["B4", 0.5], ["C5", 0.5], ["B4", 0.5], ["A4", 0.5],
-        ["G4", 1], ["E4", 1], ["D4", 0.5], ["D4", 0.5],
-        ["E4", 1], ["A4", 1], ["F4", 1], ["G4", 2.4],
-        ["R", 0.6],
-        // Soft Jingle Bells chorus
-        ["E5", 1], ["E5", 1], ["E5", 2],
-        ["E5", 1], ["E5", 1], ["E5", 2],
-        ["E5", 1], ["G5", 1], ["C5", 1.5], ["D5", 0.5], ["E5", 3], ["R", 0.8],
-        ["F5", 1], ["F5", 1], ["F5", 1.5], ["F5", 0.5],
-        ["F5", 1], ["E5", 1], ["E5", 1], ["E5", 0.5], ["E5", 0.5],
-        ["E5", 1], ["D5", 1], ["D5", 1], ["E5", 1], ["D5", 2], ["G5", 2],
-        ["R", 0.8]
-      ];
-
       function initAudio() {
         if (!audioCtx) {
           const AC = window.AudioContext || window.webkitAudioContext;
           audioCtx = new AC();
         }
         if (audioCtx.state === "suspended") audioCtx.resume();
-      }
-
-      function playMusicBoxNote(freq, durSec) {
-        if (!audioCtx || !freq) return;
-        const now = audioCtx.currentTime;
-
-        // Main crystalline bell
-        const osc1 = audioCtx.createOscillator();
-        const osc2 = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        const filter = audioCtx.createBiquadFilter();
-
-        osc1.type = "sine";
-        osc1.frequency.setValueAtTime(freq, now);
-        osc2.type = "triangle";
-        osc2.frequency.setValueAtTime(freq * 2, now);
-
-        filter.type = "lowpass";
-        filter.frequency.setValueAtTime(2800, now);
-
-        const g2 = audioCtx.createGain();
-        g2.gain.setValueAtTime(0.14, now);
-
-        gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(1.2, durSec * 2.2));
-
-        osc1.connect(filter);
-        osc2.connect(g2);
-        g2.connect(filter);
-        filter.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc1.start(now);
-        osc2.start(now);
-        const stopAt = now + Math.max(1.3, durSec * 2.3);
-        osc1.stop(stopAt);
-        osc2.stop(stopAt);
       }
 
       function playChimeNote(freq, durSec = 1.2, volume = 0.14) {
@@ -3283,36 +3281,42 @@
         osc.stop(now + durSec + 0.05);
       }
 
-      function scheduleNextNote() {
-        if (!musicPlaying) return;
-        const [name, beats] = MELODY[noteIdx];
-        const beatMs = 430;
-        const durMs = beats * beatMs;
-        if (name !== "R") {
-          playMusicBoxNote(NOTE_FREQ[name], durMs / 1000);
+      function syncMusicButton() {
+        const active = !soundtrack.paused;
+        musicButton.classList.toggle("active", active);
+        musicButton.setAttribute("aria-pressed", String(active));
+        musicIcon.textContent = active ? "🎶" : "🎵";
+      }
+      soundtrack.addEventListener("play", syncMusicButton);
+      soundtrack.addEventListener("pause", syncMusicButton);
+      syncMusicButton();
+
+      async function startMusic() {
+        cancelAnimationFrame(fadeFrame);
+        soundtrack.volume = 0;
+        try {
+          await soundtrack.play();
+        } catch (error) {
+          syncMusicButton();
+          if (error.name !== "AbortError") showToast("Chạm vào Hộp nhạc để thử phát lại");
+          return;
         }
-        noteIdx = (noteIdx + 1) % MELODY.length;
-        musicTimer = setTimeout(scheduleNextNote, durMs);
+        const start = performance.now();
+        function fade(now) {
+          if (soundtrack.paused) return;
+          const progress = Math.min(1, Math.max(0, (now - start) / 1700));
+          soundtrack.volume = .55 * progress;
+          if (progress < 1) fadeFrame = requestAnimationFrame(fade);
+        }
+        fadeFrame = requestAnimationFrame(fade);
       }
 
       function toggleMusic() {
-        initAudio();
-        const btn = document.getElementById("btnMusic");
-        const icon = document.getElementById("musicIcon");
-        if (musicPlaying) {
-          musicPlaying = false;
-          clearTimeout(musicTimer);
-          btn.classList.remove("active");
-          icon.textContent = "🎵";
-          showToast("Đã tắt hộp nhạc");
-        } else {
-          musicPlaying = true;
-          btn.classList.add("active");
-          icon.textContent = "🎶";
-          scheduleNextNote();
-          showToast("Đang phát hộp nhạc Giáng Sinh 🎶");
-        }
+        mutedByUser = !soundtrack.paused;
+        if (mutedByUser) soundtrack.pause();
+        else startMusic();
       }
+
 
       // ================================================================
       // 10) GIAO DIỆN NÚT BẤM, ĐỔI MÀU, THIỆP CHÚC MỪNG
@@ -3326,7 +3330,7 @@
         toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
       }
 
-      function applyTheme(key) {
+      function applyTheme(key, announce = true) {
         if (!THEMES[key]) return;
         currentThemeKey = key;
         theme = THEMES[key];
@@ -3335,7 +3339,7 @@
         document.querySelectorAll(".theme-dot").forEach(dot => {
           dot.classList.toggle("active", dot.dataset.theme === key);
         });
-        showToast(`Chủ đề: ${theme.name} ✨`);
+        if (announce) showToast(`Chủ đề: ${theme.name} ✨`);
       }
 
       document.querySelectorAll(".theme-dot").forEach(dot => {
@@ -3393,7 +3397,10 @@
       function openCard() {
         document.getElementById("btnCard").classList.remove("nudge");
         loveCard.classList.remove("editing");
+        loveCard.scrollTop = 0;
+        cardModal.classList.toggle("before-sleigh", introState === "letter");
         cardModal.classList.add("open");
+        document.getElementById("btnCloseCard").focus({ preventScroll: true });
         spawnHeartBurstScreen(cx, cy, 18);
       }
 
@@ -3401,10 +3408,20 @@
         cardModal.classList.remove("open");
       }
 
+      function dismissCard() {
+        if (!cardModal.classList.contains("open")) return;
+        closeCard();
+        if (introState !== "letter") return;
+        introState = "done";
+        setShowControlsLocked(false);
+        startSleighParade();
+      }
+
       document.getElementById("btnCard").addEventListener("click", openCard);
-      document.getElementById("btnCloseCard").addEventListener("click", closeCard);
+      document.getElementById("btnCloseCard").addEventListener("click", dismissCard);
+      document.getElementById("btnContinueSleigh").addEventListener("click", dismissCard);
       cardModal.addEventListener("click", (e) => {
-        if (e.target === cardModal) closeCard();
+        if (e.target === cardModal && introState !== "letter") closeCard();
       });
 
       document.getElementById("btnHeartBurstFromCard").addEventListener("click", () => {
@@ -3492,8 +3509,19 @@
         }
       }
 
+      // Separate players let quick taps overlap without cutting off the previous knock.
+      const giftKnocks = Array.from({ length: 3 }, () => {
+        const knock = new Audio();
+        knock.preload = "auto";
+        knock.src = "mp3/knock.wav";
+        return knock;
+      });
+
       function handleGiftTap() {
         if (giftLocked || introState !== "waiting") return;
+        const knock = giftKnocks[giftTapCount];
+        knock.currentTime = 0;
+        knock.play().catch(() => {});
         giftTapCount += 1;
 
         const rect = giftStage.getBoundingClientRect();
@@ -3505,7 +3533,6 @@
           tapDots[0].classList.add("filled");
           triggerShakeClass("shake-1");
           spawnGiftOverlayHearts(gx, gy - 12, 12);
-          playChimeNote(NOTE_FREQ.E5, 1.0, 0.12);
           surpriseSub.textContent = "Ơ... bên trong có ánh sáng lấp lánh nè! Chạm thêm nhé 💓";
           tapCta.textContent = "Chạm thêm chút nữa (1/3) 🎁";
         } else if (giftTapCount === 2) {
@@ -3513,8 +3540,6 @@
           tapDots[1].classList.add("filled");
           triggerShakeClass("shake-2");
           spawnGiftOverlayHearts(gx, gy - 20, 18);
-          playChimeNote(NOTE_FREQ.G5, 0.9, 0.12);
-          setTimeout(() => playChimeNote(NOTE_FREQ.B5, 1.1, 0.12), 110);
           surpriseSub.textContent = "Chỉ còn 1 chạm nữa thôi... sẵn sàng bất ngờ chưa? ✨";
           tapCta.textContent = "Chạm lần cuối để mở bất ngờ! (2/3) 💖";
         } else {
@@ -3522,15 +3547,11 @@
           tapDots[2].classList.add("filled");
           giftStage.classList.remove("shake-1", "shake-2");
           giftStage.classList.add("pop-open");
+          if (!mutedByUser && soundtrack.paused) startMusic();
           surpriseWhisper.textContent = "Merry Christmas, người thương! 💖";
           surpriseSub.textContent = "Món quà nhỏ mang cả bầu trời lấp lánh gửi riêng cho em...";
           tapCta.style.opacity = "0";
           spawnGiftOverlayHearts(gx, gy - 26, 26);
-
-          // Sparkling ascending chime arpeggio
-          [NOTE_FREQ.C5, NOTE_FREQ.E5, NOTE_FREQ.G5, NOTE_FREQ.C6].forEach((freq, idx) => {
-            setTimeout(() => playChimeNote(freq, 1.3, 0.12), idx * 95);
-          });
 
           // Launch cinematic tree bloom reveal
           setTimeout(() => {
@@ -3542,22 +3563,23 @@
             starIgnited = false;
             revealFirework1 = false;
             revealFirework2 = false;
-            revealCardHinted = false;
 
             // Swoop camera from a sweeping angle into the hero view
-            cam.yaw = cam.targetYaw - 1.05;
+            colorIndex = 0;
+            turnAngle = 0;
+            effectDelay = 4.5;
+            nextIsHeart = true;
+            applyTheme(colorSequence[0], false);
+            setShowControlsLocked(true);
+            cam.autoRotate = true;
+            btnRotate.classList.add("active");
+            cam.yaw = cam.targetYaw;
             cam.pitch = 0.34;
             cam.dist = cam.baseDist * 1.24;
             cam.targetPitch = 0.14;
             cam.targetDist = cam.baseDist;
             userHasZoomed = false;
 
-            // Auto-start gentle music box after user interaction!
-            if (!musicPlaying) {
-              setTimeout(() => {
-                if (!musicPlaying) toggleMusic();
-              }, 650);
-            }
           }, 560);
         }
       }
@@ -3572,7 +3594,6 @@
         introState = "waiting";
         treeReveal = 0;
         revealElapsed = 0;
-        autoSleighLaunched = false;
         giftTapCount = 0;
         giftLocked = false;
         giftStage.dataset.step = "0";
@@ -3649,8 +3670,7 @@
       }
 
       function startSleighParade() {
-        if (introState === "waiting") return;
-        autoSleighLaunched = true;
+        if (introState !== "done") return;
         renderPhotoChain();
         const trackW = sleighTrackEl.offsetWidth;
         sleighX = -trackW - 40;
